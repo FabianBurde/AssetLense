@@ -1,5 +1,7 @@
 using AssetManager.Core.Bundling;
 using AssetManager.Core.Database;
+using AssetManager.Core.Diagnostics;
+using AssetManager.Core.Duplicates;
 using AssetManager.Core.Hashing;
 using AssetManager.Core.Licensing;
 using AssetManager.Core.Models;
@@ -28,6 +30,7 @@ public sealed class AssetLibrary
     private readonly ThumbnailService _thumbnails;
     private readonly ThumbnailCache _cache;
     private readonly LicenseScanner _licenses;
+    private readonly IFileRecycler _recycler;
 
     // Root id -> folder path, so tiles can resolve full file paths without a database hit.
     private volatile IReadOnlyDictionary<long, LibraryRoot> _roots = new Dictionary<long, LibraryRoot>();
@@ -35,7 +38,8 @@ public sealed class AssetLibrary
 
     public AssetLibrary(
         AssetRepository repo, FolderScanner scanner, HashingService hashing,
-        ThumbnailService thumbnails, ThumbnailCache cache, LicenseScanner licenses)
+        ThumbnailService thumbnails, ThumbnailCache cache, LicenseScanner licenses,
+        IFileRecycler? recycler = null)
     {
         _repo = repo;
         _scanner = scanner;
@@ -43,12 +47,15 @@ public sealed class AssetLibrary
         _thumbnails = thumbnails;
         _cache = cache;
         _licenses = licenses;
+        _recycler = recycler ?? new WindowsRecycleBin();
     }
 
     /// <summary>Creates the default wiring (database, cache, Magick.NET) and applies migrations.</summary>
-    public static async Task<AssetLibrary> OpenAsync(string? dbPath = null, string? thumbnailDirectory = null)
+    public static async Task<AssetLibrary> OpenAsync(
+        string? dbPath = null, string? thumbnailDirectory = null, IFileRecycler? recycler = null)
     {
         var db = new AssetDatabase(dbPath ?? AssetDatabase.DefaultPath);
+        AppLog.Info($"Opening library database: {dbPath ?? AssetDatabase.DefaultPath}");
         await Task.Run(() => db.InitializeAsync());
 
         var repo = new AssetRepository(db);
@@ -59,7 +66,8 @@ public sealed class AssetLibrary
             new HashingService(repo),
             new ThumbnailService(repo, new MagickThumbnailGenerator(), cache),
             cache,
-            new LicenseScanner(repo));
+            new LicenseScanner(repo),
+            recycler);
 
         await library.GetRootsAsync();
         await library.RefreshLicensesAsync();
@@ -179,6 +187,121 @@ public sealed class AssetLibrary
         }
         return list;
     }
+
+    // ---- duplicates ----
+
+    /// <summary>Groups of files with identical content, ranked so the first copy of each group is the one to keep.</summary>
+    public Task<DuplicateReport> FindDuplicatesAsync(DuplicateFilter filter, CancellationToken ct = default) =>
+        Task.Run(async () =>
+        {
+            var groups = await _repo.FindDuplicatesAsync(ct);
+            var ignored = await _repo.GetIgnoredDuplicatesAsync(ct);
+
+            var visible = new List<IGrouping<string, Asset>>();
+            var hidden = 0;
+            foreach (var group in groups)
+            {
+                if (ignored.TryGetValue(group.Key, out var copies) && group.Count() <= copies)
+                    hidden++;
+                else
+                    visible.Add(group);
+            }
+
+            var ids = visible.SelectMany(g => g).Select(a => a.Id).ToList();
+            var tagMap = await _repo.GetTagMapAsync(ids, ct);
+            var godot = new GodotProjectCache();
+
+            var built = DuplicateBuilder.Build(
+                visible,
+                GetFullPath,
+                a => _roots.TryGetValue(a.RootId, out var root) ? root.DisplayName : "?",
+                tagMap,
+                a => a.IsOwn ? null : _licenseIndex.ResolveLicense(a.RootId, a.Folder),
+                dir => godot.IsInside(dir),
+                filter);
+
+            return new DuplicateReport(built, hidden);
+        }, ct);
+
+    /// <summary>
+    /// Moves the chosen copies to the Recycle Bin. For every group it first moves tags, bundles, favorite and
+    /// "mine" onto the kept copy. A copy is skipped if it changed since the last scan, and a group is skipped
+    /// entirely if the kept copy is no longer on disk, so this can never remove the last good copy.
+    /// </summary>
+    public Task<RemovalResult> RemoveDuplicatesAsync(
+        IReadOnlyList<DuplicateRemoval> removals, IProgress<int>? progress = null, CancellationToken ct = default) =>
+        Task.Run(async () =>
+        {
+            var removed = 0;
+            long freed = 0;
+            var done = 0;
+            var failed = new List<string>();
+
+            foreach (var removal in removals)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                if (removal.Remove.Any(m => m.Asset.Id == removal.Keeper.Asset.Id))
+                    throw new ArgumentException("The copy you keep cannot also be removed.", nameof(removals));
+
+                if (!File.Exists(removal.Keeper.FullPath))
+                {
+                    failed.Add($"{removal.Keeper.Asset.FileName}: the copy to keep is no longer on disk, so nothing was removed. Rescan first.");
+                    AppLog.Warn($"Duplicate removal skipped: the copy to keep is missing ({removal.Keeper.FullPath})");
+                    done += removal.Remove.Count;
+                    progress?.Report(done);
+                    continue;
+                }
+
+                await _repo.MergeMetadataAsync(removal.Keeper.Asset.Id, removal.Remove.Select(m => m.Asset.Id).ToList(), ct);
+
+                var deletedIds = new List<long>();
+                foreach (var member in removal.Remove)
+                {
+                    try
+                    {
+                        var info = new FileInfo(member.FullPath);
+                        if (!info.Exists)
+                        {
+                            deletedIds.Add(member.Asset.Id); // already gone: just forget it
+                        }
+                        else if (info.Length != member.Asset.SizeBytes ||
+                                 new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds() !=
+                                 member.Asset.ModifiedUtc.ToUnixTimeMilliseconds())
+                        {
+                            failed.Add($"{member.Asset.FileName}: changed since the last scan, so it was kept. Rescan first.");
+                            AppLog.Warn($"Duplicate kept because it changed since the scan: {member.FullPath}");
+                        }
+                        else
+                        {
+                            _recycler.Recycle(member.FullPath);
+                            AppLog.Info($"Recycled duplicate: {member.FullPath} (kept: {removal.Keeper.FullPath})");
+                            deletedIds.Add(member.Asset.Id);
+                            removed++;
+                            freed += member.Asset.SizeBytes;
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+                    {
+                        failed.Add($"{member.Asset.FileName}: {ex.Message}");
+                        AppLog.Warn($"Could not remove duplicate {member.FullPath}: {ex.Message}");
+                    }
+
+                    progress?.Report(++done);
+                }
+
+                await _repo.DeleteAssetsAsync(deletedIds, ct);
+            }
+
+            return new RemovalResult(removed, freed, failed);
+        }, ct);
+
+    public Task IgnoreDuplicateGroupAsync(string contentHash, int copies, CancellationToken ct = default) =>
+        Task.Run(() => _repo.IgnoreDuplicateAsync(contentHash, copies, ct), ct);
+
+    /// <summary>Brings back every hidden group; returns how many were hidden.</summary>
+    public Task<int> RestoreIgnoredDuplicatesAsync(CancellationToken ct = default) =>
+        Task.Run(() => _repo.ClearIgnoredDuplicatesAsync(ct), ct);
 
     // ---- licenses and readmes ----
 

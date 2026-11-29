@@ -6,7 +6,7 @@ namespace AssetManager.Core.Database;
 /// </summary>
 internal static class Schema
 {
-    public static readonly IReadOnlyList<string> Migrations = new[] { V1, V2, V3, V4, V5 };
+    public static readonly IReadOnlyList<string> Migrations = new[] { V1, V2, V3, V4, V5, V6 };
 
     private const string V1 = """
         CREATE TABLE library_roots (
@@ -119,5 +119,14 @@ internal static class Schema
         ) WITHOUT ROWID;
 
         CREATE INDEX ix_bundle_assets_asset ON bundle_assets(asset_id);
+        """;
+
+    // Duplicate groups the user chose to hide. They come back when another copy shows up.
+    private const string V6 = """
+        CREATE TABLE ignored_duplicates (
+            content_hash TEXT PRIMARY KEY,
+            copies       INTEGER NOT NULL,
+            ignored_utc  INTEGER NOT NULL
+        ) WITHOUT ROWID;
         """;
 }

@@ -6,6 +6,7 @@ using System.Windows;
 using AssetManager.App.Services;
 using AssetManager.App.Views;
 using AssetManager.Core.Bundling;
+using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Models;
 using AssetManager.Core.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -34,9 +35,18 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         _isDarkMode = theme.IsDark;
         _selectedType = TypeOptions[0];
         Inspector = new InspectorViewModel(library, message => StatusText = message, OnInspectorChangedAsync);
+        Duplicates = new DuplicatesViewModel(library, message => StatusText = message, ReloadSidebarAsync, OnItemFlagsChanged);
     }
 
     public InspectorViewModel Inspector { get; }
+    public DuplicatesViewModel Duplicates { get; }
+
+    /// <summary>True while the duplicates view replaces the thumbnail grid.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsGridView))]
+    private bool _isDuplicatesView;
+
+    public bool IsGridView => !IsDuplicatesView;
 
     public IReadOnlyList<TypeOption> TypeOptions { get; } = new TypeOption[]
     {
@@ -181,9 +191,10 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
     // ---------------------------------------------------------------- copy to clipboard / open
 
     [RelayCommand(CanExecute = nameof(HasSelection))]
-    private void CopyFiles()
+    private async Task CopyFilesAsync()
     {
-        var paths = SelectedPaths();
+        // Checking thousands of files on disk must not freeze the window.
+        var paths = await Task.Run(SelectedPaths);
         if (paths.Count == 0)
         {
             StatusText = "The selected files are not available on disk.";
@@ -249,8 +260,16 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception)
         {
+            AppLog.Error("Could not open", ex);
             StatusText = $"Could not open: {ex.Message}";
         }
+    }
+
+    [RelayCommand]
+    private void OpenLogFolder()
+    {
+        if (AppLog.LogDirectory is { } directory)
+            TryStart(directory, null);
     }
 
     // ---------------------------------------------------------------- quick targets
@@ -351,7 +370,18 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         return text;
     }
 
-    public Task UpdateTargetAsync(QuickTargetViewModel target) => _library.UpdateQuickTargetAsync(target.Model);
+    public async Task UpdateTargetAsync(QuickTargetViewModel target)
+    {
+        try
+        {
+            await _library.UpdateQuickTargetAsync(target.Model);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Could not save the quick target", ex);
+            StatusText = $"Could not save the target: {ex.Message}";
+        }
+    }
 
     public async Task RemoveTargetAsync(QuickTargetViewModel target)
     {
@@ -372,6 +402,13 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         if (_suppressFolderSelection) return;
         _selectedFolder = node;
         IsBundleSelected = node.Kind == NodeKind.Bundle;
+
+        IsDuplicatesView = node.Kind == NodeKind.Duplicates;
+        if (IsDuplicatesView)
+        {
+            _ = Duplicates.LoadAsync();
+            return;
+        }
         _ = RefreshAsync();
     }
 
@@ -437,6 +474,7 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         }
         catch (Exception ex)
         {
+            AppLog.Error("Could not load the sidebar", ex);
             StatusText = $"Could not load the sidebar: {ex.Message}";
         }
     }
@@ -457,6 +495,7 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
                 all,
                 FolderNodeViewModel.CreateSpecial(NodeKind.Favorites, "★ Favorites", data.Counts.Favorites, this),
                 FolderNodeViewModel.CreateSpecial(NodeKind.Own, "My creations", data.Counts.Own, this),
+                FolderNodeViewModel.CreateSpecial(NodeKind.Duplicates, "Duplicates", data.Counts.DuplicateGroups, this),
             };
             list.AddRange(data.Tree.Select(n => FolderNodeViewModel.Create(n, this)));
             list.Add(FolderNodeViewModel.CreateTagGroup(data.Counts.Tagged, data.Tags, this));
@@ -476,6 +515,7 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
             selected.IsSelected = true;
             _selectedFolder = selected;
             IsBundleSelected = selected.Kind == NodeKind.Bundle;
+            IsDuplicatesView = selected.Kind == NodeKind.Duplicates;
             Folders = list;
         }
         finally
@@ -657,6 +697,7 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            AppLog.Error("Export failed", ex);
             StatusText = $"Export failed: {ex.Message}";
         }
         finally
@@ -763,6 +804,7 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            AppLog.Error("Scan failed", ex);
             StatusText = $"Scan failed: {ex.Message}";
         }
         finally
@@ -819,6 +861,8 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
 
     private async Task RefreshAsync()
     {
+        if (IsDuplicatesView) return; // the grid is hidden; the duplicates view loads itself
+
         _searchCts?.Cancel();
         var cts = _searchCts = new CancellationTokenSource();
 
@@ -854,6 +898,7 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
         }
         catch (Exception ex)
         {
+            AppLog.Error("Search failed", ex);
             StatusText = $"Search failed: {ex.Message}";
         }
     }

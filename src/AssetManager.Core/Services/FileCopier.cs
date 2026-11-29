@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Models;
 
 namespace AssetManager.Core.Services;
@@ -124,11 +125,13 @@ public static class FileCopier
                 {
                     failed++;
                     errors.Add($"{Path.GetFileName(item.SourcePath)}: {ex.Message}");
+                    AppLog.Warn($"Copy failed: {item.SourcePath} -> {item.DestinationPath}: {ex.Message}");
                 }
 
                 progress?.Report(copied + skipped + failed);
             }
 
+            AppLog.Info($"Copy finished: {copied:N0} copied, {skipped:N0} skipped, {failed:N0} failed");
             return new CopyResult(copied, skipped, failed, errors);
         }, ct);
 

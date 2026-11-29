@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using AssetManager.Core.Diagnostics;
 
 namespace AssetManager.App.Services;
 
@@ -22,7 +23,7 @@ public sealed class AppSettings
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
-            // A broken settings file just means defaults.
+            AppLog.Warn("Could not read the settings file; using defaults", ex);
         }
         return new AppSettings();
     }
@@ -36,7 +37,7 @@ public sealed class AppSettings
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Not being able to remember the theme is not worth interrupting the user.
+            AppLog.Warn("Could not save the settings file", ex);
         }
     }
 }

@@ -1,3 +1,4 @@
+using AssetManager.Core.Diagnostics;
 using ImageMagick;
 
 namespace AssetManager.Core.Thumbnails;
@@ -41,8 +42,9 @@ public sealed class MagickThumbnailGenerator : IThumbnailGenerator
 
             return new ThumbnailResult(image.ToByteArray(), sourceWidth, sourceHeight);
         }
-        catch (MagickException)
+        catch (MagickException ex)
         {
+            AppLog.Warn($"Could not decode {filePath}: {ex.Message}");
             return null; // unsupported or corrupt file
         }
     }

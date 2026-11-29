@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using AssetManager.Core.Database;
+using AssetManager.Core.Diagnostics;
 
 namespace AssetManager.Core.Hashing;
 
@@ -21,6 +23,8 @@ public sealed class HashingService
         CancellationToken ct = default)
     {
         var total = await _repo.CountPendingHashesAsync(rootId, ct);
+        var clock = Stopwatch.StartNew();
+        if (total > 0) AppLog.Info($"Hashing {total:N0} files");
         var completed = 0;
         var failed = 0;
         long afterId = 0;
@@ -46,6 +50,7 @@ public sealed class HashingService
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
                             Interlocked.Increment(ref failed); // locked/deleted; a later scan will flag it if it's gone
+                            AppLog.Warn($"Could not hash {candidate.FullPath}: {ex.Message}");
                         }
 
                         var done = Interlocked.Increment(ref completed);
@@ -60,6 +65,7 @@ public sealed class HashingService
             }
         }
 
+        if (total > 0) AppLog.Info($"Hashing finished: {completed:N0} files, {failed:N0} failed, {clock.Elapsed.TotalSeconds:0.0}s");
         return new HashProgress(completed, total, failed);
     }
 }

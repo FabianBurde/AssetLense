@@ -1,0 +1,190 @@
+<UserControl x:Class="AssetManager.App.Views.DuplicatesView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+
+        <!-- license badge, same colors as on the tiles -->
+        <Style x:Key="LicenseBadge" TargetType="Border">
+            <Setter Property="Padding" Value="5,1"/>
+            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="Margin" Value="6,0,0,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Background" Value="{DynamicResource Brush.BadgeNeutral}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Item.LicenseBadgeText}" Value="{x:Null}">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Item.LicenseRiskKey}" Value="Free">
+                    <Setter Property="Background" Value="#2E7D32"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Item.LicenseRiskKey}" Value="Conditions">
+                    <Setter Property="Background" Value="#B26A00"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Item.LicenseRiskKey}" Value="Restricted">
+                    <Setter Property="Background" Value="#C62828"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="0,0,0,8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Title and summary -->
+        <DockPanel Grid.Row="0" Margin="0,0,8,0" LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="{Binding RestoreText}" Command="{Binding RestoreHiddenCommand}"
+                    Padding="10,3" Visibility="{Binding HasHidden, Converter={StaticResource BoolToVisibility}}"/>
+            <TextBlock Text="Duplicates" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding Summary}" Margin="14,0,0,0" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.TextMuted}" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+
+        <!-- Filters -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,10">
+            <ComboBox ItemsSource="{Binding RootChoices}" SelectedItem="{Binding SelectedRoot}"
+                      DisplayMemberPath="Label" MinWidth="140" Margin="0,0,8,0"/>
+            <ComboBox ItemsSource="{Binding SizeChoices}" SelectedItem="{Binding SelectedMinSize}"
+                      DisplayMemberPath="Label" MinWidth="150" Margin="0,0,8,0"/>
+            <ComboBox ItemsSource="{Binding SortChoices}" SelectedItem="{Binding SelectedSort}"
+                      DisplayMemberPath="Label" MinWidth="160"/>
+        </StackPanel>
+
+        <!-- Groups (virtualized: only the visible cards are built) -->
+        <ItemsControl Grid.Row="2" ItemsSource="{Binding Groups}"
+                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel"
+                      ScrollViewer.CanContentScroll="True">
+            <ItemsControl.Template>
+                <ControlTemplate TargetType="ItemsControl">
+                    <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <ItemsPresenter/>
+                    </ScrollViewer>
+                </ControlTemplate>
+            </ItemsControl.Template>
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <VirtualizingStackPanel/>
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Border Margin="0,0,10,10" BorderThickness="1" CornerRadius="6"
+                            BorderBrush="{DynamicResource Brush.Border}"
+                            Background="{DynamicResource Brush.TileBackground}">
+                        <StackPanel>
+
+                            <!-- group header -->
+                            <DockPanel Margin="12,8" LastChildFill="True">
+                                <Button DockPanel.Dock="Right" Content="Hide" Command="{Binding HideCommand}"
+                                        Padding="8,2" Margin="6,0,0,0" ToolTip="Hide this group until another copy appears"/>
+                                <Button DockPanel.Dock="Right" Content="Mark others" Command="{Binding MarkOthersForRemovalCommand}"
+                                        Padding="8,2" ToolTip="Mark every copy except the kept one for removal"/>
+                                <Border DockPanel.Dock="Right" Margin="0,0,10,0" Padding="7,2" CornerRadius="4"
+                                        BorderThickness="1" BorderBrush="{DynamicResource Brush.TextWarn}"
+                                        VerticalAlignment="Center"
+                                        Visibility="{Binding LicensesDiffer, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Text="Licenses differ" FontSize="11"
+                                               Foreground="{DynamicResource Brush.TextWarn}"/>
+                                </Border>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding CopiesText}" FontSize="12"
+                                               Foreground="{DynamicResource Brush.TextMuted}"/>
+                                </StackPanel>
+                            </DockPanel>
+
+                            <!-- one row per copy -->
+                            <ItemsControl ItemsSource="{Binding Members}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Brush.Border}" Padding="12,7">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="42"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto" MinWidth="150"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <Border Grid.Column="0" Width="40" Height="40"
+                                                        Background="{DynamicResource Brush.ThumbBackground}">
+                                                    <Image Source="{Binding Item.Thumbnail}" Stretch="Uniform"
+                                                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                </Border>
+
+                                                <StackPanel Grid.Column="1" Margin="10,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding PathText}" TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding Member.FullPath}"/>
+                                                    <TextBlock Text="{Binding DetailText}" FontSize="11"
+                                                               Foreground="{DynamicResource Brush.TextMuted}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="★" Foreground="#E0A100" FontSize="14" VerticalAlignment="Center"
+                                                               ToolTip="Favorite"
+                                                               Visibility="{Binding Item.IsFavorite, Converter={StaticResource BoolToVisibility}}"/>
+                                                    <Border Style="{StaticResource LicenseBadge}" ToolTip="{Binding Item.LicenseTooltip}">
+                                                        <TextBlock Text="{Binding Item.LicenseBadgeText}" Foreground="White"
+                                                                   FontSize="10" FontWeight="SemiBold"/>
+                                                    </Border>
+                                                    <Border Margin="6,0,0,0" Padding="5,1" CornerRadius="3" Background="#1565C0"
+                                                            VerticalAlignment="Center"
+                                                            Visibility="{Binding Item.IsOwn, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock Text="MINE" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
+                                                    </Border>
+                                                    <Border Margin="6,0,0,0" Padding="5,1" CornerRadius="3" Background="#4A6FA5"
+                                                            VerticalAlignment="Center"
+                                                            ToolTip="Inside a Godot project: scenes may reference this copy"
+                                                            Visibility="{Binding InGodotProject, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock Text="GODOT" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Column="3" Orientation="Horizontal" HorizontalAlignment="Right"
+                                                            VerticalAlignment="Center" Margin="12,0,0,0">
+                                                    <TextBlock Text="✓ Keep" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Brush.TextOk}"
+                                                               Visibility="{Binding IsKeeper, Converter={StaticResource BoolToVisibility}}"/>
+                                                    <StackPanel Orientation="Horizontal"
+                                                                Visibility="{Binding IsNotKeeper, Converter={StaticResource BoolToVisibility}}">
+                                                        <CheckBox Content="Remove" IsChecked="{Binding IsMarkedForRemoval}"
+                                                                  VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                        <Button Content="Keep this" Command="{Binding MakeKeeperCommand}" Padding="8,2"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <TextBlock Grid.Row="2" Text="Nothing to show. Duplicates are found by comparing file contents, so rescan your folders if you added files."
+                   TextWrapping="Wrap" Margin="4,8,12,0" Foreground="{DynamicResource Brush.TextMuted}"
+                   Visibility="{Binding ShowEmptyHint, Converter={StaticResource BoolToVisibility}}"/>
+
+        <!-- Actions -->
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,8,8,0">
+            <Button Content="Auto-select copies to remove" Command="{Binding AutoSelectCommand}"
+                    Padding="12,4" Margin="0,0,8,0"/>
+            <Button Content="{Binding RemovalText}" Command="{Binding RemoveMarkedCommand}"
+                    Padding="12,4" Margin="0,0,12,0"/>
+            <TextBlock Text="Goes to the Recycle Bin. Tags, favorites and bundles move to the kept copy."
+                       FontSize="11" VerticalAlignment="Center"
+                       Foreground="{DynamicResource Brush.TextFaint}"/>
+        </StackPanel>
+    </Grid>
+</UserControl>

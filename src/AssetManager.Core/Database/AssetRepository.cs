@@ -404,11 +404,17 @@ public sealed class AssetRepository
               (SELECT COUNT(DISTINCT xt.asset_id) FROM asset_tags xt
                  JOIN assets a ON a.id = xt.asset_id WHERE a.is_missing = 0),
               (SELECT COUNT(DISTINCT bx.asset_id) FROM bundle_assets bx
-                 JOIN assets b ON b.id = bx.asset_id WHERE b.is_missing = 0);
+                 JOIN assets b ON b.id = bx.asset_id WHERE b.is_missing = 0),
+              (SELECT COUNT(*) FROM (
+                   SELECT g.content_hash AS hash, COUNT(*) AS c FROM assets g
+                   WHERE g.content_hash IS NOT NULL AND g.is_missing = 0 AND g.size_bytes > 0
+                   GROUP BY g.content_hash HAVING COUNT(*) > 1) d
+                 LEFT JOIN ignored_duplicates ig ON ig.content_hash = d.hash
+                 WHERE ig.content_hash IS NULL OR d.c > ig.copies);
             """;
         await using var r = await cmd.ExecuteReaderAsync(ct);
         await r.ReadAsync(ct);
-        return new LibraryCounts(r.GetInt32(0), r.GetInt32(1), r.GetInt32(2), r.GetInt32(3));
+        return new LibraryCounts(r.GetInt32(0), r.GetInt32(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4));
     }
 
     // ------------------------------------------------------------ tags
@@ -801,6 +807,139 @@ public sealed class AssetRepository
         }
         await tx.CommitAsync(ct);
         return removed;
+    }
+
+    // ------------------------------------------------------------ duplicates
+
+    /// <summary>Tag names per asset, for showing context next to each copy.</summary>
+    public async Task<IReadOnlyDictionary<long, IReadOnlyList<string>>> GetTagMapAsync(
+        IReadOnlyList<long> ids, CancellationToken ct = default)
+    {
+        var map = new Dictionary<long, List<string>>();
+        if (ids.Count == 0) return new Dictionary<long, IReadOnlyList<string>>();
+
+        await using var conn = await _db.OpenAsync(ct);
+        foreach (var chunk in ids.Chunk(500))
+        {
+            await using var cmd = conn.CreateCommand();
+            var names = new string[chunk.Length];
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                names[i] = "$p" + i;
+                cmd.Parameters.AddWithValue(names[i], chunk[i]);
+            }
+            cmd.CommandText =
+                "SELECT xt.asset_id, t.name FROM asset_tags xt JOIN tags t ON t.id = xt.tag_id " +
+                $"WHERE xt.asset_id IN ({string.Join(",", names)}) ORDER BY t.name COLLATE NOCASE;";
+
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                var id = r.GetInt64(0);
+                if (!map.TryGetValue(id, out var list)) map[id] = list = new List<string>();
+                list.Add(r.GetString(1));
+            }
+        }
+
+        return map.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value);
+    }
+
+    /// <summary>Copies tags, bundle membership, favorite and "mine" from removed copies onto the kept one.</summary>
+    public async Task MergeMetadataAsync(long keeperId, IReadOnlyList<long> removedIds, CancellationToken ct = default)
+    {
+        if (removedIds.Count == 0) return;
+
+        await using var conn = await _db.OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+        SqliteCommand Prepare(string sql, out SqliteParameter removedParam)
+        {
+            var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$keeper", keeperId);
+            removedParam = cmd.Parameters.Add("$removed", SqliteType.Integer);
+            return cmd;
+        }
+
+        await using var tags = Prepare(
+            "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) SELECT $keeper, tag_id FROM asset_tags WHERE asset_id = $removed;",
+            out var pTags);
+        await using var bundles = Prepare(
+            "INSERT OR IGNORE INTO bundle_assets (bundle_id, asset_id) SELECT bundle_id, $keeper FROM bundle_assets WHERE asset_id = $removed;",
+            out var pBundles);
+        await using var flags = Prepare(
+            "UPDATE assets SET " +
+            "is_favorite = MAX(is_favorite, (SELECT is_favorite FROM assets WHERE id = $removed)), " +
+            "is_own = MAX(is_own, (SELECT is_own FROM assets WHERE id = $removed)) WHERE id = $keeper;",
+            out var pFlags);
+
+        foreach (var id in removedIds)
+        {
+            pTags.Value = id;
+            pBundles.Value = id;
+            pFlags.Value = id;
+            await tags.ExecuteNonQueryAsync(ct);
+            await bundles.ExecuteNonQueryAsync(ct);
+            await flags.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    /// <summary>Removes index entries (their tags and bundle links go with them). Does not touch files.</summary>
+    public async Task DeleteAssetsAsync(IReadOnlyList<long> ids, CancellationToken ct = default)
+    {
+        if (ids.Count == 0) return;
+
+        await using var conn = await _db.OpenAsync(ct);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM assets WHERE id = $id;";
+        var pId = cmd.Parameters.Add("$id", SqliteType.Integer);
+        foreach (var id in ids)
+        {
+            pId.Value = id;
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> GetIgnoredDuplicatesAsync(CancellationToken ct = default)
+    {
+        await using var conn = await _db.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT content_hash, copies FROM ignored_duplicates;";
+
+        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+            map[r.GetString(0)] = r.GetInt32(1);
+        return map;
+    }
+
+    /// <summary>Hides a duplicate group until it has more than <paramref name="copies"/> members.</summary>
+    public async Task IgnoreDuplicateAsync(string contentHash, int copies, CancellationToken ct = default)
+    {
+        await using var conn = await _db.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO ignored_duplicates (content_hash, copies, ignored_utc) VALUES ($hash, $copies, $now)
+            ON CONFLICT(content_hash) DO UPDATE SET copies = excluded.copies, ignored_utc = excluded.ignored_utc;
+            """;
+        cmd.Parameters.AddWithValue("$hash", contentHash);
+        cmd.Parameters.AddWithValue("$copies", copies);
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<int> ClearIgnoredDuplicatesAsync(CancellationToken ct = default)
+    {
+        await using var conn = await _db.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM ignored_duplicates;";
+        return await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task SetHashAsync(long assetId, string hash, CancellationToken ct = default)

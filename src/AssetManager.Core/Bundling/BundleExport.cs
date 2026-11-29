@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Licensing;
 using AssetManager.Core.Models;
 using AssetManager.Core.Services;
@@ -211,6 +212,7 @@ public static class BundleExporter
                     else
                     {
                         skipped.Add(filePlan[i].SourcePath);
+                        AppLog.Warn($"Export skipped a file that could not be read: {filePlan[i].SourcePath}");
                     }
                     progress?.Report(new ExportProgress(++done, total));
                 }
@@ -240,7 +242,9 @@ public static class BundleExporter
             throw;
         }
 
-        return new BundleExportResult(destinationPath, files, new FileInfo(destinationPath).Length, skipped);
+        var size = new FileInfo(destinationPath).Length;
+        AppLog.Info($"Exported {files:N0} files ({size:N0} bytes) to {destinationPath}, {skipped.Count:N0} skipped");
+        return new BundleExportResult(destinationPath, files, size, skipped);
     }
 
     private static bool AddFile(ZipArchive archive, ZipEntryPlan plan)

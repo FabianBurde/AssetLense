@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using AssetManager.Core.Database;
+using AssetManager.Core.Diagnostics;
 
 namespace AssetManager.Core.Thumbnails;
 
@@ -33,6 +35,8 @@ public sealed class ThumbnailService
     {
         var parallelism = maxParallelism ?? Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
         var total = await _repo.CountPendingThumbnailsAsync(rootId, ct);
+        var clock = Stopwatch.StartNew();
+        if (total > 0) AppLog.Info($"Generating {total:N0} thumbnails");
         var completed = 0;
         var failed = 0;
         long afterId = 0;
@@ -69,6 +73,7 @@ public sealed class ThumbnailService
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
                             Interlocked.Increment(ref failed); // transient (locked file); left pending, retried next run
+                            AppLog.Warn($"Could not read {candidate.FullPath}: {ex.Message}");
                         }
 
                         var done = Interlocked.Increment(ref completed);
@@ -82,6 +87,7 @@ public sealed class ThumbnailService
             }
         }
 
+        if (total > 0) AppLog.Info($"Thumbnails finished: {completed:N0} processed, {failed:N0} failed, {clock.Elapsed.TotalSeconds:0.0}s");
         return new ThumbnailProgress(completed, total, failed);
     }
 }

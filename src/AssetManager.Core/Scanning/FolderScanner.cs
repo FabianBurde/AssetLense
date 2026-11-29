@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AssetManager.Core.Database;
+using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Models;
 
 namespace AssetManager.Core.Scanning;
@@ -26,11 +27,13 @@ public sealed class FolderScanner
         return Task.Run(async () =>
         {
             var clock = Stopwatch.StartNew();
+            AppLog.Info($"Scan started: {rootFull}");
             var scanToken = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var options = new EnumerationOptions
             {
                 RecurseSubdirectories = true,
                 IgnoreInaccessible = true,
+                MaxRecursionDepth = 64, // guards against folder loops (junctions, symlinks)
                 // Default skips hidden/system files (Thumbs.db, desktop.ini, ...).
             };
 
@@ -66,6 +69,7 @@ public sealed class FolderScanner
 
             var missing = await _repo.MarkMissingAsync(rootId, scanToken, ct);
             progress?.Report(new ScanProgress(seen));
+            AppLog.Info($"Scan finished: {seen:N0} files, {missing:N0} newly missing, {clock.Elapsed.TotalSeconds:0.0}s ({rootFull})");
             return new ScanResult(seen, missing, clock.Elapsed);
         }, ct);
     }

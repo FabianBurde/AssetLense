@@ -4,7 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace AssetManager.App.ViewModels;
 
-public enum NodeKind { All, Favorites, Own, TagGroup, Tag, BundleGroup, Bundle, Folder }
+public enum NodeKind { All, Favorites, Own, Duplicates, TagGroup, Tag, BundleGroup, Bundle, Folder }
 
 /// <summary>One row in the sidebar tree: a smart filter, a tag, a bundle, a library root, or a folder inside a root.</summary>
 public sealed partial class FolderNodeViewModel : ObservableObject
@@ -92,6 +92,7 @@ public sealed partial class FolderNodeViewModel : ObservableObject
         NodeKind.All => AllKey,
         NodeKind.Favorites => "fav",
         NodeKind.Own => "own",
+        NodeKind.Duplicates => "dups",
         NodeKind.TagGroup => "tags",
         NodeKind.Tag => $"tag:{TagId}",
         NodeKind.BundleGroup => "bundles",

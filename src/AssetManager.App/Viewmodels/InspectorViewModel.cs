@@ -1,4 +1,5 @@
 using AssetManager.Core.Licensing;
+using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Models;
 using AssetManager.Core.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -129,6 +130,7 @@ public sealed partial class InspectorViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            AppLog.Error("Could not load details", ex);
             _status($"Could not load details: {ex.Message}");
         }
     }
@@ -190,6 +192,7 @@ public sealed partial class InspectorViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            AppLog.Error("Could not add tag", ex);
             _status($"Could not add tag: {ex.Message}");
         }
     }
@@ -204,6 +207,7 @@ public sealed partial class InspectorViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            AppLog.Error("Could not remove tag", ex);
             _status($"Could not remove tag: {ex.Message}");
         }
     }
@@ -292,6 +296,7 @@ public sealed partial class InspectorViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            AppLog.Error("Could not change the license", ex);
             _status($"Could not change the license: {ex.Message}");
         }
     }

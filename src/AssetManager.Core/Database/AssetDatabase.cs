@@ -1,3 +1,4 @@
+using AssetManager.Core.Diagnostics;
 using Microsoft.Data.Sqlite;
 
 namespace AssetManager.Core.Database;
@@ -61,6 +62,8 @@ public sealed class AssetDatabase
             current = Convert.ToInt32(await ver.ExecuteScalarAsync(ct));
         }
 
+        AppLog.Info($"Database schema version {current}, this app expects {Schema.Migrations.Count}");
+
         if (current > Schema.Migrations.Count)
             throw new InvalidOperationException(
                 $"Database schema version {current} is newer than this app supports ({Schema.Migrations.Count}).");
@@ -73,6 +76,7 @@ public sealed class AssetDatabase
             cmd.CommandText = Schema.Migrations[v] + $"\nPRAGMA user_version = {v + 1};";
             await cmd.ExecuteNonQueryAsync(ct);
             await tx.CommitAsync(ct);
+            AppLog.Info($"Database upgraded to version {v + 1}");
         }
     }
 }

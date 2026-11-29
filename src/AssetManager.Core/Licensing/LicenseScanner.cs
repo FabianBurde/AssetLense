@@ -1,5 +1,6 @@
 using System.Text;
 using AssetManager.Core.Database;
+using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Models;
 
 namespace AssetManager.Core.Licensing;
@@ -66,6 +67,7 @@ public sealed class LicenseScanner
         }
 
         await _repo.ReplaceFolderDocsAsync(rootId, rows, ct);
+        AppLog.Info($"License scan: {rows.Count:N0} folders have a license or readme file ({rootPath})");
     }
 
     private static int LicenseRank(string fileName)

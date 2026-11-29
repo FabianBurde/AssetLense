@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using AssetManager.App.Services;
+using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Licensing;
 using AssetManager.Core.Models;
 using AssetManager.Core.Services;
@@ -15,8 +17,8 @@ public sealed partial class AssetItemViewModel : ObservableObject
     private readonly Asset _asset;
     private readonly AssetLibrary _library;
     private readonly Action _onFlagsChanged;
-    private ImageSource? _thumbnail;
-    private bool _thumbnailRequested;
+    private bool _loadingThumbnail;
+    private bool _thumbnailFailed;
     private LicenseResolution? _license;
     private bool _licenseResolved;
 
@@ -77,7 +79,7 @@ public sealed partial class AssetItemViewModel : ObservableObject
         OnPropertyChanged(nameof(LicenseTooltip));
     }
 
-    // ---- details and thumbnail ----
+    // ---- details ----
 
     public string Details
     {
@@ -86,33 +88,42 @@ public sealed partial class AssetItemViewModel : ObservableObject
             var parts = new List<string>();
             if (_asset.Width > 0 && _asset.Height > 0)
                 parts.Add($"{_asset.Width}×{_asset.Height}");
-            parts.Add(FormatSize(_asset.SizeBytes));
+            parts.Add(ByteFormat.Format(_asset.SizeBytes));
             return string.Join(" · ", parts);
         }
     }
 
-    public bool HasThumbnail => _thumbnail is not null;
+    // ---- thumbnail ----
+    // The decoded image lives in the shared, size-limited cache (not in this object). A tile that scrolled
+    // out of view lets go of its image, and scrolling back reloads it from the thumbnail file if it was evicted.
 
-    /// <summary>Bound by the Image control; the first read starts loading in the background.</summary>
+    // Width == 0 is the "could not be decoded" marker set by the thumbnail pass.
+    private string? ThumbnailKey =>
+        _asset.Type == AssetType.Texture && _asset.ContentHash is not null && _asset.Width != 0
+            ? _asset.ContentHash
+            : null;
+
+    public bool HasThumbnail => ThumbnailKey is { } key && ThumbnailImageCache.Shared.Contains(key);
+
+    /// <summary>Bound by the Image control; reading it starts loading in the background when needed.</summary>
     public ImageSource? Thumbnail
     {
         get
         {
-            if (!_thumbnailRequested)
+            var key = ThumbnailKey;
+            if (key is null) return null;
+            if (ThumbnailImageCache.Shared.TryGet(key, out var image)) return image;
+
+            if (!_loadingThumbnail && !_thumbnailFailed)
             {
-                _thumbnailRequested = true;
-                if (CanHaveThumbnail)
-                    _ = LoadThumbnailAsync();
+                _loadingThumbnail = true;
+                _ = LoadThumbnailAsync(key);
             }
-            return _thumbnail;
+            return null;
         }
     }
 
-    // Width == 0 is the "could not be decoded" marker set by the thumbnail pass.
-    private bool CanHaveThumbnail =>
-        _asset.Type == AssetType.Texture && _asset.ContentHash is not null && _asset.Width != 0;
-
-    private async Task LoadThumbnailAsync()
+    private async Task LoadThumbnailAsync(string key)
     {
         try
         {
@@ -124,14 +135,24 @@ public sealed partial class AssetItemViewModel : ObservableObject
                 return path is null ? null : LoadBitmap(path);
             });
 
-            if (image is null) return;
-            _thumbnail = image;
+            if (image is null)
+            {
+                _thumbnailFailed = true; // no thumbnail file (yet); a refreshed list will try again
+                return;
+            }
+
+            ThumbnailImageCache.Shared.Set(key, image);
             OnPropertyChanged(nameof(Thumbnail));
             OnPropertyChanged(nameof(HasThumbnail));
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // A broken or locked thumbnail just leaves the placeholder visible.
+            _thumbnailFailed = true;
+            AppLog.Warn($"Could not load the thumbnail of {_asset.RelativePath}", ex);
+        }
+        finally
+        {
+            _loadingThumbnail = false;
         }
     }
 
@@ -145,18 +166,5 @@ public sealed partial class AssetItemViewModel : ObservableObject
         bitmap.EndInit();
         bitmap.Freeze(); // frozen images can be created off the UI thread
         return bitmap;
-    }
-
-    private static string FormatSize(long bytes)
-    {
-        string[] units = { "B", "KB", "MB", "GB" };
-        double value = bytes;
-        var unit = 0;
-        while (value >= 1024 && unit < units.Length - 1)
-        {
-            value /= 1024;
-            unit++;
-        }
-        return unit == 0 ? $"{bytes} B" : $"{value:0.#} {units[unit]}";
     }
 }
