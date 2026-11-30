@@ -21,6 +21,7 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
 {
     private readonly AssetLibrary _library;
     private readonly ThemeService _theme;
+    private readonly AppSettings _settings;
     private CancellationTokenSource? _searchCts;
     private CancellationTokenSource? _syncCts;
     private SyncPhase _lastPhase = SyncPhase.Done;
@@ -28,10 +29,11 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
     private bool _suppressFolderSelection;
     private IReadOnlyList<AssetItemViewModel> _selectedAssets = Array.Empty<AssetItemViewModel>();
 
-    public MainViewModel(AssetLibrary library, ThemeService theme)
+    public MainViewModel(AssetLibrary library, ThemeService theme, AppSettings settings)
     {
         _library = library;
         _theme = theme;
+        _settings = settings;
         _isDarkMode = theme.IsDark;
         _selectedType = TypeOptions[0];
         Inspector = new InspectorViewModel(library, message => StatusText = message, OnInspectorChangedAsync);
@@ -263,6 +265,16 @@ public sealed partial class MainViewModel : ObservableObject, ISidebarActions
             AppLog.Error("Could not open", ex);
             StatusText = $"Could not open: {ex.Message}";
         }
+    }
+
+    [RelayCommand]
+    private void OpenBackups()
+    {
+        var window = new BackupWindow(new BackupViewModel(_library.Backups, _settings))
+        {
+            Owner = Application.Current.MainWindow,
+        };
+        window.ShowDialog();
     }
 
     [RelayCommand]

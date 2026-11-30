@@ -1,3 +1,4 @@
+using AssetManager.Core.Backup;
 using AssetManager.Core.Bundling;
 using AssetManager.Core.Database;
 using AssetManager.Core.Diagnostics;
@@ -32,6 +33,9 @@ public sealed class AssetLibrary
     private readonly LicenseScanner _licenses;
     private readonly IFileRecycler _recycler;
 
+    /// <summary>Backups of the library database (see the Backups window).</summary>
+    public BackupService Backups { get; }
+
     // Root id -> folder path, so tiles can resolve full file paths without a database hit.
     private volatile IReadOnlyDictionary<long, LibraryRoot> _roots = new Dictionary<long, LibraryRoot>();
     private volatile LicenseIndex _licenseIndex = LicenseIndex.Empty;
@@ -39,7 +43,7 @@ public sealed class AssetLibrary
     public AssetLibrary(
         AssetRepository repo, FolderScanner scanner, HashingService hashing,
         ThumbnailService thumbnails, ThumbnailCache cache, LicenseScanner licenses,
-        IFileRecycler? recycler = null)
+        BackupService backups, IFileRecycler? recycler = null)
     {
         _repo = repo;
         _scanner = scanner;
@@ -48,15 +52,35 @@ public sealed class AssetLibrary
         _cache = cache;
         _licenses = licenses;
         _recycler = recycler ?? new WindowsRecycleBin();
+        Backups = backups;
     }
 
     /// <summary>Creates the default wiring (database, cache, Magick.NET) and applies migrations.</summary>
     public static async Task<AssetLibrary> OpenAsync(
-        string? dbPath = null, string? thumbnailDirectory = null, IFileRecycler? recycler = null)
+        string? dbPath = null, string? thumbnailDirectory = null, IFileRecycler? recycler = null,
+        BackupOptions? backupOptions = null)
     {
         var db = new AssetDatabase(dbPath ?? AssetDatabase.DefaultPath);
         AppLog.Info($"Opening library database: {dbPath ?? AssetDatabase.DefaultPath}");
-        await Task.Run(() => db.InitializeAsync());
+
+        // Without an explicit database path (tests), backups stay next to the database instead of in AppData.
+        var backupFolder = dbPath is null
+            ? BackupService.DefaultFolder
+            : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dbPath))!, "backups");
+        var backups = new BackupService(db, backupFolder, backupOptions);
+
+        await Task.Run(() => db.InitializeAsync(beforeUpgrade: async (fromVersion, toVersion) =>
+        {
+            try
+            {
+                await backups.CreateAsync($"before-upgrade-v{fromVersion}-to-v{toVersion}");
+            }
+            catch (Exception ex)
+            {
+                // A failed backup must not stop the upgrade; each upgrade step is transactional anyway.
+                AppLog.Warn("The backup before the database upgrade failed", ex);
+            }
+        }));
 
         var repo = new AssetRepository(db);
         var cache = new ThumbnailCache(thumbnailDirectory);
@@ -67,6 +91,7 @@ public sealed class AssetLibrary
             new ThumbnailService(repo, new MagickThumbnailGenerator(), cache),
             cache,
             new LicenseScanner(repo),
+            backups,
             recycler);
 
         await library.GetRootsAsync();
@@ -85,6 +110,7 @@ public sealed class AssetLibrary
 
     public async Task RemoveFolderAsync(long rootId, CancellationToken ct = default)
     {
+        await EnsureSafetyBackupAsync("before-removing-folder");
         await Task.Run(() => _repo.RemoveRootAsync(rootId, ct), ct);
         await GetRootsAsync(ct);
     }
@@ -139,8 +165,11 @@ public sealed class AssetLibrary
     public Task RemoveTagAsync(IReadOnlyList<long> ids, string name, CancellationToken ct = default) =>
         Task.Run(() => _repo.RemoveTagAsync(ids, name, ct), ct);
 
-    public Task DeleteTagAsync(long tagId, CancellationToken ct = default) =>
-        Task.Run(() => _repo.DeleteTagAsync(tagId, ct), ct);
+    public async Task DeleteTagAsync(long tagId, CancellationToken ct = default)
+    {
+        await EnsureSafetyBackupAsync("before-deleting-tag");
+        await Task.Run(() => _repo.DeleteTagAsync(tagId, ct), ct);
+    }
 
     // ---- bundles ----
 
@@ -150,8 +179,11 @@ public sealed class AssetLibrary
     public Task<bool> RenameBundleAsync(long bundleId, string name, CancellationToken ct = default) =>
         Task.Run(() => _repo.RenameBundleAsync(bundleId, name, ct), ct);
 
-    public Task DeleteBundleAsync(long bundleId, CancellationToken ct = default) =>
-        Task.Run(() => _repo.DeleteBundleAsync(bundleId, ct), ct);
+    public async Task DeleteBundleAsync(long bundleId, CancellationToken ct = default)
+    {
+        await EnsureSafetyBackupAsync("before-deleting-bundle");
+        await Task.Run(() => _repo.DeleteBundleAsync(bundleId, ct), ct);
+    }
 
     public Task<int> AddToBundleAsync(long bundleId, IReadOnlyList<long> assetIds, CancellationToken ct = default) =>
         Task.Run(() => _repo.AddToBundleAsync(bundleId, assetIds, ct), ct);
@@ -232,6 +264,8 @@ public sealed class AssetLibrary
         IReadOnlyList<DuplicateRemoval> removals, IProgress<int>? progress = null, CancellationToken ct = default) =>
         Task.Run(async () =>
         {
+            if (removals.Count > 0) await EnsureSafetyBackupAsync("before-duplicate-removal");
+
             var removed = 0;
             long freed = 0;
             var done = 0;
@@ -302,6 +336,19 @@ public sealed class AssetLibrary
     /// <summary>Brings back every hidden group; returns how many were hidden.</summary>
     public Task<int> RestoreIgnoredDuplicatesAsync(CancellationToken ct = default) =>
         Task.Run(() => _repo.ClearIgnoredDuplicatesAsync(ct), ct);
+
+    /// <summary>Takes a backup before an action that deletes data, unless a recent one exists. Never blocks the action.</summary>
+    private async Task EnsureSafetyBackupAsync(string reason)
+    {
+        try
+        {
+            await Backups.EnsureRecentAsync(TimeSpan.FromMinutes(15), reason);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"The safety backup ({reason}) failed", ex);
+        }
+    }
 
     // ---- licenses and readmes ----
 

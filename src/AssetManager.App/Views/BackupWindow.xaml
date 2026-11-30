@@ -1,0 +1,78 @@
+<Window x:Class="AssetManager.App.Views.BackupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Library backups" Width="740" Height="620" MinWidth="600" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{DynamicResource Brush.WindowBackground}"
+        Foreground="{DynamicResource Brush.WindowText}">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0">
+            <TextBlock Text="Library backups" FontSize="18" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding LibraryInfo}" Margin="0,6,0,0" TextWrapping="Wrap"
+                       Foreground="{DynamicResource Brush.TextMuted}"/>
+            <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" FontSize="12"
+                       Foreground="{DynamicResource Brush.TextMuted}"
+                       Text="A backup holds your index, tags, favorites, bundles, licenses and hidden duplicate groups. It does not contain your asset files or thumbnails; a scan rebuilds the thumbnails."/>
+        </StackPanel>
+
+        <!-- Settings -->
+        <StackPanel Grid.Row="1" Margin="0,16,0,12">
+            <CheckBox IsChecked="{Binding AutoBackup}" Margin="0,0,0,8"
+                      Content="Back up automatically once a day (and before actions that delete data)"/>
+
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                <TextBlock Text="Keep the last" VerticalAlignment="Center"/>
+                <ComboBox ItemsSource="{Binding KeepChoices}" SelectedItem="{Binding SelectedKeep}"
+                          Width="64" Margin="8,0"/>
+                <TextBlock Text="automatic backups (manual backups are never deleted)" VerticalAlignment="Center"
+                           Foreground="{DynamicResource Brush.TextMuted}"/>
+            </StackPanel>
+
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right" Content="Open" Command="{Binding OpenFolderCommand}"
+                        Padding="10,3" Margin="6,0,0,0"/>
+                <Button DockPanel.Dock="Right" Content="Default" Command="{Binding UseDefaultFolderCommand}"
+                        Padding="10,3" Margin="6,0,0,0"/>
+                <Button DockPanel.Dock="Right" Content="Change…" Command="{Binding ChangeFolderCommand}"
+                        Padding="10,3" Margin="6,0,0,0"/>
+                <TextBlock Text="Folder:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBlock Text="{Binding FolderText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding FolderText}"/>
+            </DockPanel>
+            <TextBlock Margin="0,4,0,0" FontSize="11" TextWrapping="Wrap"
+                       Foreground="{DynamicResource Brush.TextFaint}"
+                       Text="Tip: a backup on the same drive does not help if that drive fails. Choose a folder on another drive or in a cloud-synced folder."/>
+        </StackPanel>
+
+        <TextBlock Grid.Row="2" Text="Backups" FontWeight="SemiBold" Margin="0,4,0,6"/>
+
+        <ListView Grid.Row="3" ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected}">
+            <ListView.View>
+                <GridView>
+                    <GridViewColumn Header="Date" Width="180" DisplayMemberBinding="{Binding When}"/>
+                    <GridViewColumn Header="Why" Width="260" DisplayMemberBinding="{Binding Reason}"/>
+                    <GridViewColumn Header="Size" Width="100" DisplayMemberBinding="{Binding Size}"/>
+                </GridView>
+            </ListView.View>
+        </ListView>
+
+        <DockPanel Grid.Row="4" Margin="0,12,0,0" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="Delete" Command="{Binding DeleteSelectedCommand}" Padding="12,4" Margin="0,0,8,0"/>
+                <Button Content="Restore from file…" Command="{Binding BrowseRestoreCommand}" Padding="12,4" Margin="0,0,8,0"/>
+                <Button Content="Restore selected…" Command="{Binding RestoreSelectedCommand}" Padding="12,4" Margin="0,0,8,0"/>
+                <Button Content="Back up now" Command="{Binding BackupNowCommand}" Padding="14,4"/>
+            </StackPanel>
+            <TextBlock Text="{Binding Status}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource Brush.TextMuted}"/>
+        </DockPanel>
+    </Grid>
+</Window>

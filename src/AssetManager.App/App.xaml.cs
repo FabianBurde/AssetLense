@@ -4,6 +4,8 @@ using System.Windows;
 using System.Windows.Threading;
 using AssetManager.App.Services;
 using AssetManager.App.ViewModels;
+using AssetManager.Core.Backup;
+using AssetManager.Core.Database;
 using AssetManager.Core.Diagnostics;
 using AssetManager.Core.Services;
 
@@ -47,11 +49,19 @@ public partial class App : Application
         try
         {
             // Theme first, so the window (and any error dialog) opens in the right colors.
-            var theme = new ThemeService(AppSettings.Load());
+            var settings = AppSettings.Load();
+            ApplyPendingRestore(settings); // before anything opens the library
+
+            var theme = new ThemeService(settings);
             theme.Initialize();
 
-            var library = await AssetLibrary.OpenAsync();
-            var viewModel = new MainViewModel(library, theme);
+            var library = await AssetLibrary.OpenAsync(backupOptions: new BackupOptions
+            {
+                Folder = settings.BackupFolder,
+                AutoBackup = settings.AutoBackup ?? true,
+                Keep = settings.KeepBackups ?? 15,
+            });
+            var viewModel = new MainViewModel(library, theme, settings);
 
             var window = new MainWindow(viewModel);
             MainWindow = window;
@@ -60,6 +70,8 @@ public partial class App : Application
 
             await viewModel.InitializeAsync();
             AppLog.Info("Startup complete");
+
+            _ = library.Backups.RunDailyIfDueAsync(); // in the background; never throws
         }
         catch (Exception ex)
         {
@@ -68,6 +80,32 @@ public partial class App : Application
                 $"Asset Manager could not start:\n\n{ex.Message}\n\nDetails are in the log:\n{AppLog.CurrentFile}",
                 "Asset Manager", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
+        }
+    }
+
+    /// <summary>Finishes a restore that was prepared in the Backups window. The library must not be open yet.</summary>
+    private static void ApplyPendingRestore(AppSettings settings)
+    {
+        if (string.IsNullOrWhiteSpace(settings.PendingRestore)) return;
+
+        var backup = settings.PendingRestore;
+        settings.PendingRestore = null;
+        settings.Save(); // cleared first, so a failing restore can't repeat on every start
+
+        try
+        {
+            AppLog.Info($"Restoring the library from {backup}");
+            BackupService.RestoreFile(backup, AssetDatabase.DefaultPath);
+            AppLog.Info("Restore finished");
+            MessageBox.Show($"Your library was restored from:\n{backup}", "Asset Manager",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Restore failed", ex);
+            MessageBox.Show(
+                $"The library could not be restored:\n\n{ex.Message}\n\nYour current library was left as it is.",
+                "Asset Manager", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

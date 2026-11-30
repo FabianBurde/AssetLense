@@ -14,6 +14,18 @@ public sealed class AppSettings
     /// <summary>Null until the user toggles the theme once; then the system setting is followed on first start.</summary>
     public bool? DarkMode { get; set; }
 
+    /// <summary>Where library backups go; null means the default folder.</summary>
+    public string? BackupFolder { get; set; }
+
+    /// <summary>Null means on (the default).</summary>
+    public bool? AutoBackup { get; set; }
+
+    /// <summary>How many automatic backups to keep; null means 15.</summary>
+    public int? KeepBackups { get; set; }
+
+    /// <summary>A backup chosen in the Backups window; applied at the next start, before the library is opened.</summary>
+    public string? PendingRestore { get; set; }
+
     public static AppSettings Load()
     {
         try

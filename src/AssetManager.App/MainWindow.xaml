@@ -38,6 +38,9 @@
                     </Style>
                 </Button.Style>
             </Button>
+            <Button DockPanel.Dock="Right" Content="Backups…" Command="{Binding OpenBackupsCommand}"
+                    Padding="10,0" Margin="6,0,0,0"
+                    ToolTip="Back up and restore your library: index, tags, favorites, bundles and licenses"/>
             <ComboBox DockPanel.Dock="Right" Width="130" Margin="6,0,0,0"
                       ItemsSource="{Binding TypeOptions}" SelectedItem="{Binding SelectedType}"
                       DisplayMemberPath="Label"/>

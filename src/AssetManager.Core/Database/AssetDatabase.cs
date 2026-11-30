@@ -12,6 +12,7 @@ public sealed class AssetDatabase
     {
         var full = Path.GetFullPath(dbPath);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        DatabasePath = full;
 
         _connectionString = new SqliteConnectionStringBuilder
         {
@@ -19,6 +20,9 @@ public sealed class AssetDatabase
             Mode = SqliteOpenMode.ReadWriteCreate,
         }.ToString();
     }
+
+    /// <summary>Full path of the database file.</summary>
+    public string DatabasePath { get; }
 
     /// <summary>%LOCALAPPDATA%\AssetManager\library.db</summary>
     public static string DefaultPath => Path.Combine(
@@ -45,7 +49,11 @@ public sealed class AssetDatabase
     }
 
     /// <summary>Creates the database if needed and applies any pending migrations. Safe to call on every startup.</summary>
-    public async Task InitializeAsync(CancellationToken ct = default)
+    /// <param name="beforeUpgrade">
+    /// Called with (current version, new version) before an existing database is upgraded, so the caller
+    /// can take a backup first. Not called for a brand new database.
+    /// </param>
+    public async Task InitializeAsync(CancellationToken ct = default, Func<int, int, Task>? beforeUpgrade = null)
     {
         await using var conn = await OpenAsync(ct);
 
@@ -67,6 +75,9 @@ public sealed class AssetDatabase
         if (current > Schema.Migrations.Count)
             throw new InvalidOperationException(
                 $"Database schema version {current} is newer than this app supports ({Schema.Migrations.Count}).");
+
+        if (current > 0 && current < Schema.Migrations.Count && beforeUpgrade is not null)
+            await beforeUpgrade(current, Schema.Migrations.Count);
 
         for (var v = current; v < Schema.Migrations.Count; v++)
         {
